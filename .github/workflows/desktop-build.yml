@@ -4,7 +4,12 @@ on:
   workflow_dispatch:
   push:
     tags:
+      - "v*"
       - "desktop-v*"
+
+# electron-builder attaches installers and update manifests to a draft release.
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -14,10 +19,18 @@ jobs:
         include:
           - os: macos-14
             command: pnpm desktop:dist --mac --arm64
-          - os: macos-13
-            command: pnpm desktop:dist --mac --x64
+            artifact_name: roughcut-macos-arm64
+            artifact_paths: |
+              release/*.dmg
+              release/*.zip
+              release/latest-mac.yml
           - os: windows-latest
-            command: pnpm desktop:dist --win --x64
+            command: pnpm desktop:dist:win
+            artifact_name: roughcut-windows-x64-installer
+            artifact_paths: |
+              release/*.exe
+              release/*.blockmap
+              release/latest.yml
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,9 +42,18 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: ${{ matrix.command }}
+      # Only a pushed tag publishes to the draft GitHub release that carries
+      # latest.yml for electron-updater. workflow_dispatch always builds only,
+      # including when it is dispatched against a tag ref.
+      - run: ${{ matrix.command }} ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && '--publish always' || '--publish never' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: runner.os == 'macOS'
+        run: pnpm desktop:test:mac-installer
+      - if: runner.os == 'Windows'
+        run: pnpm desktop:test:win-installer
       - uses: actions/upload-artifact@v4
         with:
-          name: roughcut-${{ runner.os }}
-          path: release/*
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_paths }}
           if-no-files-found: error

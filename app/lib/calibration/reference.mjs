@@ -36,6 +36,13 @@ export function alignTranscriptWords(sourceWords, editedWords) {
   let editedIndex = 0;
   while (sourceIndex < source.length && editedIndex < edited.length) {
     if (source[sourceIndex] === edited[editedIndex]) {
+      // When an equally long alignment exists using a later copy of this word,
+      // prefer it: edited words should anchor to the final take, so removed
+      // earlier takes surface as removed runs.
+      if (lengths[sourceIndex + 1][editedIndex] === lengths[sourceIndex][editedIndex]) {
+        sourceIndex += 1;
+        continue;
+      }
       pairs.push([sourceIndex, editedIndex]);
       sourceIndex += 1;
       editedIndex += 1;
@@ -46,6 +53,50 @@ export function alignTranscriptWords(sourceWords, editedWords) {
     }
   }
   return pairs;
+}
+
+export function extractPauseSamples(sourceWords, editedWords, pairs) {
+  const pauseSamples = [];
+  for (let index = 1; index < pairs.length; index += 1) {
+    const [previousSource, previousEdited] = pairs[index - 1];
+    const [currentSource, currentEdited] = pairs[index];
+    if (currentSource !== previousSource + 1 || currentEdited !== previousEdited + 1) continue;
+    const sourceGap = sourceWords[currentSource].start - sourceWords[previousSource].end;
+    const editedGap = editedWords[currentEdited].start - editedWords[previousEdited].end;
+    if (sourceGap - editedGap <= 0.08) continue;
+    pauseSamples.push({ sourceGap: round(sourceGap), editedGap: round(Math.max(0, editedGap)) });
+  }
+  return pauseSamples;
+}
+
+export function deriveConfigFromPauseSamples(pauseSamples, baseConfig = DEFAULT_CONFIG) {
+  const observedTrigger = quantile(pauseSamples.map((sample) => sample.sourceGap), 0.2);
+  const observedTarget = quantile(pauseSamples.map((sample) => sample.editedGap), 0.5);
+  const longPauseThreshold = observedTrigger === undefined
+    ? baseConfig.longPauseThreshold
+    : round(clamp(observedTrigger, 0.2, 1.5), 2);
+
+  // The calibrated preset keeps two 90 ms speech-safe sides, yielding a
+  // natural 180 ms target while retaining a hard 200 ms maximum.
+  const minimumSafePause = baseConfig.minimumSpeechSide * 2;
+  const targetPause = observedTarget === undefined
+    ? baseConfig.targetPause
+    : round(clamp(observedTarget, minimumSafePause, 0.25), 2);
+
+  return {
+    config: {
+      ...baseConfig,
+      longPauseThreshold,
+      targetPause,
+      speechSafetyPadding: Math.max(
+        baseConfig.minimumSpeechSide,
+        Math.min(baseConfig.speechSafetyPadding, targetPause / 2),
+      ),
+      minimumTransition: targetPause,
+    },
+    observedTargetPause: observedTarget === undefined ? undefined : round(observedTarget),
+    safetyConstrainedTarget: observedTarget !== undefined && observedTarget < minimumSafePause,
+  };
 }
 
 function removedWordRuns(sourceWords, pairs) {
@@ -75,42 +126,11 @@ export function calibrateFromReferenceEdit(sourceTranscript, editedTranscript, b
   const sourceWords = sourceTranscript.words ?? [];
   const editedWords = editedTranscript.words ?? [];
   const pairs = alignTranscriptWords(sourceWords, editedWords);
-  const pauseSamples = [];
-
-  for (let index = 1; index < pairs.length; index += 1) {
-    const [previousSource, previousEdited] = pairs[index - 1];
-    const [currentSource, currentEdited] = pairs[index];
-    if (currentSource !== previousSource + 1 || currentEdited !== previousEdited + 1) continue;
-    const sourceGap = sourceWords[currentSource].start - sourceWords[previousSource].end;
-    const editedGap = editedWords[currentEdited].start - editedWords[previousEdited].end;
-    if (sourceGap - editedGap <= 0.08) continue;
-    pauseSamples.push({ sourceGap: round(sourceGap), editedGap: round(Math.max(0, editedGap)) });
-  }
-
-  const observedTrigger = quantile(pauseSamples.map((sample) => sample.sourceGap), 0.2);
-  const observedTarget = quantile(pauseSamples.map((sample) => sample.editedGap), 0.5);
-  const longPauseThreshold = observedTrigger === undefined
-    ? baseConfig.longPauseThreshold
-    : round(clamp(observedTrigger, 0.2, 1.5), 2);
-
-  // The calibrated preset keeps two 90 ms speech-safe sides, yielding a
-  // natural 180 ms target while retaining a hard 200 ms maximum.
-  const minimumSafePause = baseConfig.minimumSpeechSide * 2;
-  const targetPause = observedTarget === undefined
-    ? baseConfig.targetPause
-    : round(clamp(observedTarget, minimumSafePause, 0.25), 2);
+  const pauseSamples = extractPauseSamples(sourceWords, editedWords, pairs);
+  const derived = deriveConfigFromPauseSamples(pauseSamples, baseConfig);
 
   return {
-    config: {
-      ...baseConfig,
-      longPauseThreshold,
-      targetPause,
-      speechSafetyPadding: Math.max(
-        baseConfig.minimumSpeechSide,
-        Math.min(baseConfig.speechSafetyPadding, targetPause / 2),
-      ),
-      minimumTransition: targetPause,
-    },
+    config: derived.config,
     evidence: {
       sourceDuration: sourceTranscript.duration,
       editedDuration: editedTranscript.duration,
@@ -118,8 +138,8 @@ export function calibrateFromReferenceEdit(sourceTranscript, editedTranscript, b
       matchedWords: pairs.length,
       matchedWordRate: round(pairs.length / Math.max(sourceWords.length, editedWords.length, 1)),
       pauseSamples,
-      observedTargetPause: observedTarget === undefined ? undefined : round(observedTarget),
-      safetyConstrainedTarget: observedTarget !== undefined && observedTarget < minimumSafePause,
+      observedTargetPause: derived.observedTargetPause,
+      safetyConstrainedTarget: derived.safetyConstrainedTarget,
       removedWordRuns: removedWordRuns(sourceWords, pairs),
     },
   };

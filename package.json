@@ -17,18 +17,23 @@
     "transcribe:server": "node transcription/server.mjs",
     "transcribe:setup:legacy": "python3 -m venv work/whisper-env && work/whisper-env/bin/pip install -r transcription/requirements.txt",
     "calibrate:reference": "node scripts/calibrate-reference.mjs",
+    "style:build": "node scripts/build-style-profile.mjs",
     "test": "pnpm run build && node --test tests/*.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern work --ignore-pattern outputs",
     "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "wrangler d1 execute site-creator-d1 --local --config=.openai/wrangler.local.jsonc --persist-to=.wrangler/state --file=drizzle/0000_curious_jasper_sitwell.sql",
+    "db:migrate:local": "wrangler d1 execute site-creator-d1 --local --config=.openai/wrangler.local.jsonc --persist-to=.wrangler/state --file=drizzle/0000_curious_jasper_sitwell.sql && wrangler d1 execute site-creator-d1 --local --config=.openai/wrangler.local.jsonc --persist-to=.wrangler/state --file=drizzle/0001_blue_thanos.sql",
     "desktop:dev": "electron .",
     "desktop:pack": "electron-builder --dir",
-    "desktop:dist": "electron-builder"
+    "desktop:dist": "electron-builder",
+    "desktop:dist:win": "electron-builder --win nsis --x64",
+    "desktop:test:mac-installer": "bash scripts/test-macos-installer.sh",
+    "desktop:test:win-installer": "pwsh -NoProfile -File scripts/test-windows-installer.ps1"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
     "archiver": "^7.0.1",
     "drizzle-orm": "0.45.2",
+    "electron-updater": "^6.8.9",
     "ffmpeg-static": "^5.3.0",
     "react": "19.2.6",
     "react-dom": "19.2.6"
@@ -74,6 +79,14 @@
       "package.json"
     ],
     "asar": true,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "alfonsostory",
+        "repo": "roughcut-desktop",
+        "releaseType": "draft"
+      }
+    ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
       "node_modules/onnxruntime-node/**/*",
@@ -85,7 +98,7 @@
         "dmg",
         "zip"
       ],
-      "identity": null
+      "identity": "-"
     },
     "win": {
       "target": [
