@@ -25,6 +25,19 @@ import TranscriptWaveform from "./TranscriptWaveform";
 import TranscriptParagraph from "./TranscriptParagraph";
 
 type Filter = "all" | "approved" | "rejected";
+type StyleProfile = {
+  id: string;
+  name: string;
+  config: Record<string, number>;
+  semantics: {
+    removalRatio?: number;
+    fillerCutRate?: number;
+    cutsPerEditedMinute?: number;
+    runCounts?: Record<string, number>;
+  };
+  referenceCount: number;
+  updatedAt: string;
+};
 type TranscriptionState = "idle" | "awaiting_script" | "transcribing" | "ready" | "error";
 type RenderState = "idle" | "rendering" | "ready" | "error";
 type SegmentExportState = "idle" | "exporting" | "error";
@@ -36,6 +49,31 @@ type ScriptAnalysisSummary = {
 };
 
 const MEDIA_SERVICE_URL = "http://127.0.0.1:4317";
+const STYLE_PROFILE_STORAGE_KEY = "roughcut.style-profile-id";
+const STYLE_PROFILE_CONFIG_KEYS: Array<keyof CutConfig> = [
+  "longPauseThreshold",
+  "targetPause",
+  "minimumSpeechSide",
+  "speechSafetyPadding",
+  "speechOnsetPadding",
+  "minimumTransition",
+  "retakeWindow",
+];
+
+const describeStyleProfile = (profile: StyleProfile) => {
+  const parts: string[] = [];
+  if (typeof profile.semantics.removalRatio === "number") {
+    parts.push(`removes ${Math.round(profile.semantics.removalRatio * 100)}% of runtime`);
+  }
+  if (typeof profile.semantics.cutsPerEditedMinute === "number") {
+    parts.push(`${profile.semantics.cutsPerEditedMinute} cuts/min`);
+  }
+  if (typeof profile.semantics.fillerCutRate === "number") {
+    parts.push(`cuts ${Math.round(profile.semantics.fillerCutRate * 100)}% of fillers`);
+  }
+  parts.push(`learned from ${profile.referenceCount} reference edit${profile.referenceCount === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+};
 
 const formatTime = (seconds: number) => {
   const minutes = Math.floor(seconds / 60);
@@ -68,6 +106,8 @@ export default function RoughcutWorkspace() {
   const renderedEdlRef = useRef<string | undefined>(undefined);
   const autoRenderAfterChangeRef = useRef(false);
   const renderRequestIdRef = useRef(0);
+  const applyStyleProfileRef = useRef<(profile?: StyleProfile) => void>(() => {});
+  const appliedStoredProfileRef = useRef(false);
   const [videoUrl, setVideoUrl] = useState<string>();
   const [previewUrl, setPreviewUrl] = useState<string>();
   const [viewMode, setViewMode] = useState<"source" | "preview">("source");
@@ -85,6 +125,8 @@ export default function RoughcutWorkspace() {
   const [silenceThresholdDb, setSilenceThresholdDb] = useState(-40);
   const [duration, setDuration] = useState(SAMPLE_DURATION);
   const [config, setConfig] = useState<CutConfig>({ ...DEFAULT_CONFIG });
+  const [styleProfiles, setStyleProfiles] = useState<StyleProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string>();
   const [candidates, setCandidates] = useState<CandidateCut[]>(() =>
     generateCandidateCuts(sampleWords, sampleSemanticHints),
   );
@@ -114,6 +156,22 @@ export default function RoughcutWorkspace() {
     if (mediaId) void fetch(`${MEDIA_SERVICE_URL}/media/${mediaId}`, { method: "DELETE", keepalive: true });
   }, [mediaId]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/style-profiles");
+        if (!response.ok) return;
+        const payload = await response.json() as { profiles?: StyleProfile[] };
+        if (!cancelled && Array.isArray(payload.profiles)) setStyleProfiles(payload.profiles);
+      } catch {
+        // The workspace stays fully usable with the built-in calibrated preset.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+
   const filtered = useMemo(
     () => candidates.filter((cut) => filter === "all" || cut.status === filter),
     [candidates, filter],
@@ -137,6 +195,7 @@ export default function RoughcutWorkspace() {
   const removedDuration = edl
     .filter((range) => range.action === "remove")
     .reduce((sum, range) => sum + range.end - range.start, 0);
+  const activeProfile = styleProfiles.find((profile) => profile.id === activeProfileId);
   const trimmedSupportingScript = supportingScript.trim();
   const scriptChangedSinceAnalysis = trimmedSupportingScript !== analyzedScript;
   const supportingScriptWordCount = trimmedSupportingScript
@@ -231,8 +290,7 @@ export default function RoughcutWorkspace() {
     void persistCorrection(cut, "adjusted", start, end);
   };
 
-  const updateConfig = (key: keyof CutConfig, value: number) => {
-    const next = { ...config, [key]: value };
+  const regenerateWithConfig = (next: CutConfig) => {
     const openingWord = findFirstRecognizableWord(effectiveWords);
     queueAutomaticPreviewRefresh();
     setConfig(next);
@@ -245,6 +303,45 @@ export default function RoughcutWorkspace() {
       silenceThresholdDb,
     }));
   };
+
+  const updateConfig = (key: keyof CutConfig, value: number) => {
+    regenerateWithConfig({ ...config, [key]: value });
+  };
+
+  const applyStyleProfile = (profile?: StyleProfile) => {
+    setActiveProfileId(profile?.id);
+    try {
+      if (profile) window.localStorage.setItem(STYLE_PROFILE_STORAGE_KEY, profile.id);
+      else window.localStorage.removeItem(STYLE_PROFILE_STORAGE_KEY);
+    } catch {
+      // Blocked storage only loses the cross-session default, not the applied style.
+    }
+    const merged = { ...DEFAULT_CONFIG };
+    if (profile) {
+      for (const key of STYLE_PROFILE_CONFIG_KEYS) {
+        const value = profile.config[key];
+        if (typeof value === "number" && Number.isFinite(value)) merged[key] = value;
+      }
+    }
+    regenerateWithConfig(merged);
+  };
+
+  useEffect(() => {
+    applyStyleProfileRef.current = applyStyleProfile;
+  });
+
+  useEffect(() => {
+    if (appliedStoredProfileRef.current || styleProfiles.length === 0) return;
+    appliedStoredProfileRef.current = true;
+    let storedId: string | null = null;
+    try {
+      storedId = window.localStorage.getItem(STYLE_PROFILE_STORAGE_KEY);
+    } catch {
+      return;
+    }
+    const stored = styleProfiles.find((profile) => profile.id === storedId);
+    if (stored) applyStyleProfileRef.current(stored);
+  }, [styleProfiles]);
 
   const applyTranscript = (payload: TranscriptPayload, script = "") => {
     const normalized = normalizeTranscriptPayload(payload);
@@ -736,7 +833,25 @@ export default function RoughcutWorkspace() {
           />
 
           <details className="settings-card">
-            <summary><span><span className="settings-icon">⌁</span> Cut safety settings</span><span>Calibrated 180 / 200 ms preset <b>⌄</b></span></summary>
+            <summary><span><span className="settings-icon">⌁</span> Cut safety settings</span><span>{activeProfile ? `Style: ${activeProfile.name}` : "Calibrated 180 / 200 ms preset"} <b>⌄</b></span></summary>
+            <div className="style-profile-row">
+              <label>Editing style profile
+                <select
+                  value={activeProfileId ?? ""}
+                  onChange={(event) => {
+                    const profile = styleProfiles.find((item) => item.id === event.target.value);
+                    applyStyleProfile(profile);
+                  }}
+                >
+                  <option value="">Calibrated default</option>
+                  {styleProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>{profile.name}</option>
+                  ))}
+                </select>
+              </label>
+              {activeProfile && <p className="style-profile-summary">Reference style {describeStyleProfile(activeProfile)}. Applied automatically to every new video.</p>}
+              {styleProfiles.length === 0 && <p className="style-profile-summary">No saved profiles yet. Build one from a reference edit with <code>pnpm style:build</code>.</p>}
+            </div>
             <div className="settings-grid">
               <label>Maximum speech gap <strong>{Math.round(config.longPauseThreshold * 1000)} ms</strong><input type="range" min="0.2" max="0.7" step="0.01" value={config.longPauseThreshold} onChange={(event) => updateConfig("longPauseThreshold", Number(event.target.value))} /></label>
               <label>Target remaining pause <strong>{Math.round(config.targetPause * 1000)} ms</strong><input type="range" min="0.12" max="0.19" step="0.01" value={config.targetPause} onChange={(event) => updateConfig("targetPause", Number(event.target.value))} /></label>

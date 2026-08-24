@@ -1,4 +1,4 @@
-CREATE TABLE `human_corrections` (
+CREATE TABLE IF NOT EXISTS `human_corrections` (
 	`id` text PRIMARY KEY NOT NULL,
 	`candidate_cut_id` text NOT NULL,
 	`ai_start` real NOT NULL,
@@ -10,4 +10,4 @@ CREATE TABLE `human_corrections` (
 	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `idx_human_corrections_candidate_cut_id` ON `human_corrections` (`candidate_cut_id`);
+CREATE INDEX IF NOT EXISTS `idx_human_corrections_candidate_cut_id` ON `human_corrections` (`candidate_cut_id`);

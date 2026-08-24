@@ -18,6 +18,27 @@ async function getTranscriber(model) {
   return transcribers.get(model);
 }
 
+export function longestChronologicalWordRun(words) {
+  if (words.length <= 1) return [...words];
+  const bestLength = new Array(words.length).fill(1);
+  const previousIndex = new Array(words.length).fill(-1);
+  for (let index = 1; index < words.length; index += 1) {
+    for (let earlier = 0; earlier < index; earlier += 1) {
+      if (words[earlier].start <= words[index].start && bestLength[earlier] + 1 > bestLength[index]) {
+        bestLength[index] = bestLength[earlier] + 1;
+        previousIndex[index] = earlier;
+      }
+    }
+  }
+  let cursor = bestLength.indexOf(Math.max(...bestLength));
+  const kept = [];
+  while (cursor !== -1) {
+    kept.unshift(words[cursor]);
+    cursor = previousIndex[cursor];
+  }
+  return kept;
+}
+
 export async function transcribeWav(audioPath) {
   const { samples, sampleRate, duration } = await readPcmWav(audioPath);
   if (sampleRate !== 16000) throw new Error("The transcription runtime expects 16 kHz audio.");
@@ -32,7 +53,7 @@ export async function transcribeWav(audioPath) {
     ...(language && language.toLowerCase() !== "auto" ? { language } : {}),
   });
 
-  const words = (result.chunks ?? []).flatMap((chunk) => {
+  const emitted = (result.chunks ?? []).flatMap((chunk) => {
     const token = String(chunk.text ?? "").trim();
     const start = Number(chunk.timestamp?.[0]);
     const rawEnd = Number(chunk.timestamp?.[1]);
@@ -41,6 +62,11 @@ export async function transcribeWav(audioPath) {
       ? [{ word: token, start: Number(Math.max(0, start).toFixed(3)), end: Number(end.toFixed(3)) }]
       : [];
   });
+  // Whisper occasionally emits a word with a wrong timestamp at chunk
+  // overlaps. Downstream analysis requires chronological starts, so keep the
+  // longest chronological subsequence and drop the outliers rather than
+  // inventing replacement timings.
+  const words = longestChronologicalWordRun(emitted);
 
   return {
     duration: Number(duration.toFixed(3)),

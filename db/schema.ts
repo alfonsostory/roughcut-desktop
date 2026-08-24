@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const humanCorrections = sqliteTable("human_corrections", {
   id: text("id").primaryKey(),
@@ -14,3 +14,14 @@ export const humanCorrections = sqliteTable("human_corrections", {
 }, (table) => [
   index("idx_human_corrections_candidate_cut_id").on(table.candidateCutId),
 ]);
+
+export const styleProfiles = sqliteTable("style_profiles", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  config: text("config").notNull(),
+  semantics: text("semantics").notNull(),
+  evidence: text("evidence").notNull(),
+  referenceCount: integer("reference_count").notNull().default(1),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
